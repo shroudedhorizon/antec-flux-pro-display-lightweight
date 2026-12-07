@@ -12,6 +12,8 @@ public partial class FluxProDisplayTray : Form
     private ToolStripLabel? _cpuTempDebugLabel;
     private ToolStripLabel? _gpuTempDebugLabel;
     private ToolStripMenuItem? _startupToggleMenuItem;
+    private readonly List<ToolStripMenuItem> _gpuMenuItems = [];
+    private readonly UserSettings _userSettings;
     private const string ElevatedTaskName = "FluxProDisplayElevatedTask";
     
     // app settings
@@ -42,7 +44,11 @@ public partial class FluxProDisplayTray : Form
         InitializeComponent();
         
         _monitor = new HardwareMonitor();
-        
+
+        // restore the GPU the user picked last time (falls back to the first one with a sensor)
+        _userSettings = UserSettings.Load();
+        _monitor.SelectGpu(_userSettings.SelectedGpuId);
+
         // initialize variables from config file for easier changing
         _debug = configuration.AppInfo.Debug;
         _pollingInterval = configuration.AppSettings.PollingInterval;
@@ -81,6 +87,8 @@ public partial class FluxProDisplayTray : Form
         _connectionStatusLabel.Enabled = true;
         _contextMenuStrip.Items.Add(_connectionStatusLabel);
 
+        AddGpuMenuItems();
+
         // menu items
         _startupToggleMenuItem = new ToolStripMenuItem();
         _startupToggleMenuItem.Click += StartupToggleMenuItemClicked;
@@ -117,6 +125,59 @@ public partial class FluxProDisplayTray : Form
         _gpuTempDebugLabel.ForeColor = Color.Gray;
         _gpuTempDebugLabel.Enabled = false;
         _contextMenuStrip.Items.Add(_gpuTempDebugLabel);
+    }
+
+    /// <summary>
+    /// adds a "GPU" section listing every detected GPU
+    /// </summary>
+    private void AddGpuMenuItems()
+    {
+        var gpus = _monitor.GetGpus();
+        if (gpus.Count == 0) return;
+
+        _contextMenuStrip.Items.Add(new ToolStripSeparator());
+
+        var gpuHeaderLabel = new ToolStripLabel("GPU");
+        gpuHeaderLabel.ForeColor = Color.Gray;
+        gpuHeaderLabel.Enabled = false;
+        _contextMenuStrip.Items.Add(gpuHeaderLabel);
+
+        foreach (var gpu in gpus)
+        {
+            var item = new ToolStripMenuItem(gpu.HasTemperatureSensor ? gpu.Name : gpu.Name + " (no temp sensor)")
+            {
+                Tag = gpu.Id,
+                Enabled = gpu.HasTemperatureSensor
+            };
+            item.Click += GpuMenuItemClicked;
+            _gpuMenuItems.Add(item);
+            _contextMenuStrip.Items.Add(item);
+        }
+
+        UpdateGpuMenuItemChecks();
+
+        // the sensor may only resolve after startup (e.g. driver still loading), so refresh on open
+        _contextMenuStrip.Opening += (_, _) => UpdateGpuMenuItemChecks();
+    }
+
+    private void GpuMenuItemClicked(object? sender, EventArgs e)
+    {
+        if (sender is not ToolStripMenuItem { Tag: string gpuId }) return;
+
+        _monitor.SelectGpu(gpuId);
+        _userSettings.SelectedGpuId = gpuId;
+        _userSettings.Save();
+
+        UpdateGpuMenuItemChecks();
+    }
+
+    private void UpdateGpuMenuItemChecks()
+    {
+        var selectedId = _monitor.SelectedGpuId;
+        foreach (var item in _gpuMenuItems)
+        {
+            item.Checked = (string?)item.Tag == selectedId;
+        }
     }
 
     private void StartupToggleMenuItemClicked(object? sender, EventArgs e)
