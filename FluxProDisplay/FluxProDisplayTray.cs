@@ -55,6 +55,7 @@ public partial class FluxProDisplayTray : Form
         _vendorId = configuration.AppSettings.VendorIdInt;
         _productId = configuration.AppSettings.ProductIdInt;
         
+        MigrateStartupTaskSettings();
         SetUpTrayIcon();
 
         _ = WriteToDisplay().ContinueWith(
@@ -202,12 +203,51 @@ public partial class FluxProDisplayTray : Form
 
                 newStartupTask.Triggers.Add(new LogonTrigger());
                 newStartupTask.Actions.Add(new ExecAction(exePath, null, Path.GetDirectoryName(exePath)));
+                ApplyLongRunningTaskSettings(newStartupTask.Settings);
 
                 taskService.RootFolder.RegisterTaskDefinition(ElevatedTaskName, newStartupTask);
             }
         }
 
         UpdateStartupMenuItemText();
+    }
+    
+    // make exec time limit indefinite, as it could have been ending once every 72 hours... oops
+    private static void ApplyLongRunningTaskSettings(TaskSettings settings)
+    {
+        settings.ExecutionTimeLimit = TimeSpan.Zero;
+        settings.DisallowStartIfOnBatteries = false;
+        settings.StopIfGoingOnBatteries = false;
+    }
+
+    /// <summary>
+    /// TODO remove this method as it will no longer be necessary in the future
+    /// this is only to migrate the previous task services from an old setup.
+    /// </summary>
+    private static void MigrateStartupTaskSettings()
+    {
+        try
+        {
+            using var taskService = new TaskService();
+            var task = taskService.FindTask(ElevatedTaskName);
+            if (task == null) return;
+
+            var settings = task.Definition.Settings;
+            if (settings.ExecutionTimeLimit == TimeSpan.Zero &&
+                !settings.DisallowStartIfOnBatteries &&
+                !settings.StopIfGoingOnBatteries)
+            {
+                return;
+            }
+
+            ApplyLongRunningTaskSettings(settings);
+            task.RegisterChanges();
+        }
+        catch (Exception ex)
+        {
+            // not worth refusing to start over
+            Logger.LogError(ex);
+        }
     }
 
     private void UpdateStartupMenuItemText()

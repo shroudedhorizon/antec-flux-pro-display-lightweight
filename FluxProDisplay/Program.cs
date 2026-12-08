@@ -14,6 +14,8 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        RegisterGlobalExceptionLogging();
+
         try
         {
             using (new Mutex(true, MutexName, out var createdNew))
@@ -57,11 +59,31 @@ internal static class Program
             throw;
         }
     }
+    
+    private static void RegisterGlobalExceptionLogging()
+    {
+        // UI thread (event handlers etc.): log and keep running instead of the default WinForms dialog
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => Logger.LogError(e.Exception);
+
+        // any other thread: the process is going down, but at least record why
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Logger.LogError(e.ExceptionObject as Exception
+                            ?? new Exception($"Non-exception object thrown: {e.ExceptionObject}"),
+                            e.IsTerminating ? "FATAL (process terminating)" : null);
+
+        // faulted tasks nobody awaited
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Logger.LogError(e.Exception);
+            e.SetObserved();
+        };
+    }
 }
 
 internal static class Logger
 {
-    public static void LogError(Exception ex)
+    public static void LogError(Exception ex, string? prefix = null)
     {
         try
         {
@@ -73,7 +95,7 @@ internal static class Logger
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
             File.AppendAllText(
                 logPath,
-                $"[{DateTime.Now:O}] {ex}{Environment.NewLine}{Environment.NewLine}");
+                $"[{DateTime.Now:O}] {(prefix != null ? prefix + ": " : "")}{ex}{Environment.NewLine}{Environment.NewLine}");
         }
         catch
         {
