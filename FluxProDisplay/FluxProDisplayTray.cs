@@ -1,7 +1,6 @@
 using System.Globalization;
 using FluxProDisplay.DTOs.AppSettings;
 using HidLibrary;
-using Microsoft.Win32.TaskScheduler;
 
 namespace FluxProDisplay;
 
@@ -10,7 +9,6 @@ public sealed class FluxProDisplayTray : IDisposable
     private readonly HardwareMonitor _monitor;
     private readonly IReadOnlyList<GpuInfo> _gpus;
     private readonly UserSettings _userSettings;
-    private const string ElevatedTaskName = "FluxProDisplayElevatedTask";
 
     // app settings
     private readonly bool _debug;
@@ -51,7 +49,7 @@ public sealed class FluxProDisplayTray : IDisposable
         _vendorId = configuration.AppSettings.VendorIdInt;
         _productId = configuration.AppSettings.ProductIdInt;
 
-        MigrateStartupTaskSettings();
+        StartupTask.MigrateSettings();
 
         _iconConnected = TrayIcon.LoadIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon_connected.ico"));
         _iconDisconnected = TrayIcon.LoadIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon_disconnected.ico"));
@@ -90,7 +88,7 @@ public sealed class FluxProDisplayTray : IDisposable
         AddGpuMenuItems(entries);
 
         entries.Add(MenuEntry.Separator);
-        entries.Add(new MenuEntry("Start with Windows", Checked: IsStartupTaskEnabled(), OnClick: ToggleStartupTask));
+        entries.Add(new MenuEntry("Start with Windows", Checked: StartupTask.IsEnabled(), OnClick: StartupTask.Toggle));
         entries.Add(new MenuEntry("Quit", OnClick: _trayIcon.Quit));
 
         return entries;
@@ -135,76 +133,6 @@ public sealed class FluxProDisplayTray : IDisposable
         temperature == null
             ? "--"
             : Math.Round(temperature.Value, 1).ToString("0.0", CultureInfo.CurrentCulture) + "°C";
-
-    private static bool IsStartupTaskEnabled()
-    {
-        using var ts = new TaskService();
-        return ts.FindTask(ElevatedTaskName) != null;
-    }
-
-    private void ToggleStartupTask()
-    {
-        var exePath = Environment.ProcessPath!;
-
-        using var taskService = new TaskService();
-        var existingTask = taskService.FindTask(ElevatedTaskName);
-
-        if (existingTask != null)
-        {
-            taskService.RootFolder.DeleteTask(ElevatedTaskName);
-            return;
-        }
-
-        var newStartupTask = taskService.NewTask();
-
-        newStartupTask.RegistrationInfo.Description = "Flux Pro Display Service Task with Admin Privileges";
-        newStartupTask.Principal.RunLevel = TaskRunLevel.Highest;
-        newStartupTask.Principal.LogonType = TaskLogonType.InteractiveToken;
-
-        newStartupTask.Triggers.Add(new LogonTrigger());
-        newStartupTask.Actions.Add(new ExecAction(exePath, null, Path.GetDirectoryName(exePath)));
-        ApplyLongRunningTaskSettings(newStartupTask.Settings);
-
-        taskService.RootFolder.RegisterTaskDefinition(ElevatedTaskName, newStartupTask);
-    }
-
-    // make exec time limit indefinite, as it could have been ending once every 72 hours... oops
-    private static void ApplyLongRunningTaskSettings(TaskSettings settings)
-    {
-        settings.ExecutionTimeLimit = TimeSpan.Zero;
-        settings.DisallowStartIfOnBatteries = false;
-        settings.StopIfGoingOnBatteries = false;
-    }
-
-    /// <summary>
-    /// TODO remove this method as it will no longer be necessary in the future
-    /// this is only to migrate the previous task services from an old setup.
-    /// </summary>
-    private static void MigrateStartupTaskSettings()
-    {
-        try
-        {
-            using var taskService = new TaskService();
-            var task = taskService.FindTask(ElevatedTaskName);
-            if (task == null) return;
-
-            var settings = task.Definition.Settings;
-            if (settings.ExecutionTimeLimit == TimeSpan.Zero &&
-                !settings.DisallowStartIfOnBatteries &&
-                !settings.StopIfGoingOnBatteries)
-            {
-                return;
-            }
-
-            ApplyLongRunningTaskSettings(settings);
-            task.RegisterChanges();
-        }
-        catch (Exception ex)
-        {
-            // not worth refusing to start over
-            Logger.LogError(ex);
-        }
-    }
 
     public void Dispose()
     {

@@ -18,8 +18,6 @@
     <ItemGroup>
       <PackageReference Include="hidlibrary" Version="3.3.40" />
       <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.7-pre785" />
-      <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="11.0.0" />
-      <PackageReference Include="TaskScheduler" Version="2.12.2" />
     </ItemGroup>
 
     <ItemGroup>
