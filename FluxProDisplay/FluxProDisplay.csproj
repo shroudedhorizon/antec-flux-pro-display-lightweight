@@ -17,7 +17,14 @@
 
     <ItemGroup>
       <PackageReference Include="hidlibrary" Version="3.3.40" />
-      <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.7-pre785" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <!-- signed PawnIO module for AMD CPU temperature (PawnIO.Modules 0.2.11, LGPL-2.1) -->
+      <EmbeddedResource Include="Assets\PawnIo\AMDFamily17.bin" />
+      <None Update="Assets\PawnIo\COPYING;Assets\PawnIo\README">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </None>
     </ItemGroup>
 
     <ItemGroup>

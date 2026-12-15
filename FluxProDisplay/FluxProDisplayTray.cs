@@ -1,6 +1,5 @@
 using System.Globalization;
 using FluxProDisplay.DTOs.AppSettings;
-using HidLibrary;
 
 namespace FluxProDisplay;
 
@@ -20,7 +19,7 @@ public sealed class FluxProDisplayTray : IDisposable
     private readonly nint _iconConnected;
     private readonly nint _iconDisconnected;
 
-    private HidDevice? _device;
+    private DisplayConnection? _device;
     private byte[]? _payload;
 
     // last values shown, for the menu and tooltip
@@ -79,7 +78,7 @@ public sealed class FluxProDisplayTray : IDisposable
             entries.Add(MenuEntry.Separator);
             entries.Add(MenuEntry.Label("Debug Mode Active"));
             entries.Add(MenuEntry.Label("CPU Temp: " + FormatTemp(_cpuTemp)));
-            entries.Add(MenuEntry.Label("GPU Temp: " + FormatTemp(_gpuTemp) + (_monitor.UsingNvml ? " (NVML)" : "")));
+            entries.Add(MenuEntry.Label("GPU Temp: " + FormatTemp(_gpuTemp)));
         }
 
         entries.Add(MenuEntry.Separator);
@@ -151,22 +150,15 @@ public sealed class FluxProDisplayTray : IDisposable
             _cpuTemp = _monitor.GetCpuTemperature();
             _gpuTemp = _monitor.GetGpuTemperature();
 
-            // drop a stale handle (unplug, sleep/resume) so we re-enumerate
-            if (_device is { IsConnected: false })
-            {
-                _device.Dispose();
-                _device = null;
-            }
-
             if (_device == null)
             {
-                _device = HidDevices.Enumerate(_vendorId, _productId).FirstOrDefault();
+                _device = DisplayConnection.Open(_vendorId, _productId);
                 _payload = null;
             }
 
             if (_device != null)
             {
-                var reportLength = _device.Capabilities.OutputReportByteLength;
+                var reportLength = _device.ReportLength;
                 if (_payload == null || _payload.Length != reportLength)
                 {
                     _payload = new byte[reportLength];

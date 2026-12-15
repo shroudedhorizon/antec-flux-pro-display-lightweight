@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using LibreHardwareMonitor.PawnIo;
+using Microsoft.Win32;
 
 namespace FluxProDisplay;
 
@@ -28,9 +28,10 @@ public static class PreflightChecks
     /// </summary>
     public static void CheckForPawnIoDriver()
     {
-        if (PawnIo.IsInstalled)
+        var installedVersion = GetPawnIoVersion();
+        if (installedVersion != null)
         {
-            if (PawnIo.Version < new Version(PawnIoLatestVersion))
+            if (installedVersion < new Version(PawnIoLatestVersion))
             {
                 var result = Dialogs.OkCancel("PawnIO driver is outdated, do you want to update it?", nameof(FluxProDisplay));
                 if (result)
@@ -57,6 +58,17 @@ public static class PreflightChecks
         }
     }
     
+    /// <summary>
+    /// the installed PawnIO version from its uninstall registry entry (as LibreHardwareMonitor checks it), or null.
+    /// </summary>
+    private static Version? GetPawnIoVersion()
+    {
+        const string key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
+        using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var subKey = hive.OpenSubKey(key);
+        return Version.TryParse(subKey?.GetValue("DisplayVersion") as string, out var version) ? version : null;
+    }
+
     /// <summary>
     /// installs the PawnIO driver.
     /// </summary>
