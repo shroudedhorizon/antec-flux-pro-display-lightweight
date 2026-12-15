@@ -1,4 +1,4 @@
-﻿using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.Hardware;
 
 namespace FluxProDisplay;
 
@@ -11,6 +11,7 @@ public class HardwareMonitor : IDisposable
     private ISensor? _cpuSensor;
     private IHardware? _gpuHardware;
     private ISensor? _gpuSensor;
+    private NvmlGpu? _nvmlGpu;
     private string? _preferredGpuId;
 
     public HardwareMonitor()
@@ -27,6 +28,7 @@ public class HardwareMonitor : IDisposable
 
     public void Dispose()
     {
+        _nvmlGpu?.Dispose();
         _computer.Close();
         GC.SuppressFinalize(this);
     }
@@ -59,8 +61,15 @@ public class HardwareMonitor : IDisposable
         _preferredGpuId = gpuId;
         _gpuHardware = null;
         _gpuSensor = null;
+        _nvmlGpu?.Dispose();
+        _nvmlGpu = null;
         ResolveGpuSensor();
     }
+
+    /// <summary>
+    /// true when GPU temperatures come straight from NVML rather than an LHM sensor sweep.
+    /// </summary>
+    public bool UsingNvml => _nvmlGpu != null;
 
     public float? GetCpuTemperature()
     {
@@ -76,8 +85,30 @@ public class HardwareMonitor : IDisposable
         if (_gpuSensor == null) ResolveGpuSensor();
         if (_gpuSensor == null) return null;
 
+        // NVIDIA: one NVML call instead of LHM refreshing every sensor on the card
+        if (_nvmlGpu != null)
+        {
+            var temperature = _nvmlGpu.GetTemperature();
+            if (temperature != null) return temperature;
+        }
+
         _gpuHardware!.Update();
         return _gpuSensor.Value;
+    }
+
+    private void AttachNvml(IHardware hardware)
+    {
+        if (hardware.HardwareType != HardwareType.GpuNvidia) return;
+
+        // several identical cards: pick the same position among them as LHM lists them
+        var ordinal = 0;
+        foreach (var other in _computer.Hardware)
+        {
+            if (ReferenceEquals(other, hardware)) break;
+            if (other.HardwareType == HardwareType.GpuNvidia && other.Name == hardware.Name) ordinal++;
+        }
+
+        _nvmlGpu = NvmlGpu.Open(hardware.Name, ordinal);
     }
 
     private void ResolveCpuSensor()
@@ -129,6 +160,7 @@ public class HardwareMonitor : IDisposable
 
                 _gpuHardware = hardware;
                 _gpuSensor = sensor;
+                AttachNvml(hardware);
                 return;
             }
         }
@@ -143,6 +175,7 @@ public class HardwareMonitor : IDisposable
 
             _gpuHardware = hardware;
             _gpuSensor = sensor;
+            AttachNvml(hardware);
             return;
         }
     }

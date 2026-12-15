@@ -1,5 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using FluxProDisplay.DTOs.AppSettings;
-using Microsoft.Extensions.Configuration;
 
 namespace FluxProDisplay;
 
@@ -22,34 +23,22 @@ internal static class Program
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show(
-                        "Another instance of FluxProDisplay is already running.",
-                        "Instance Running",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
+                    Dialogs.Warning("Another instance of FluxProDisplay is already running.", "Instance Running");
                     return;
                 }
-                
-                // set up appsettings configuration
-                var configuration = new ConfigurationBuilder()
-                    .SetBasePath(AppContext.BaseDirectory)
-                    .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
-                    .Build();
 
-                var rootConfig = configuration.Get<RootConfig>();
+                var rootConfig = LoadConfig();
 
                 if (rootConfig?.AppInfo == null || rootConfig.AppSettings == null)
                 {
-                    MessageBox.Show(
+                    Dialogs.Error(
                         "appsettings.json is missing or malformed. Expected AppInfo and AppSettings sections.",
-                        "Configuration Error",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                        "Configuration Error");
                     Environment.Exit(1);
                 }
 
-                ApplicationConfiguration.Initialize();
-                Application.Run(new FluxProDisplayTray(rootConfig!));
+                using var tray = new FluxProDisplayTray(rootConfig);
+                tray.Run();
             }
         }
         catch (Exception ex)
@@ -59,14 +48,24 @@ internal static class Program
             throw;
         }
     }
-    
+
+    private static RootConfig? LoadConfig()
+    {
+        try
+        {
+            var json = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "appsettings.json"));
+            return JsonSerializer.Deserialize(json, ConfigJsonContext.Default.RootConfig);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex);
+            return null;
+        }
+    }
+
     private static void RegisterGlobalExceptionLogging()
     {
-        // UI thread (event handlers etc.): log and keep running instead of the default WinForms dialog
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => Logger.LogError(e.Exception);
-
-        // any other thread: the process is going down, but at least record why
+        // the process is going down, but at least record why
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             Logger.LogError(e.ExceptionObject as Exception
                             ?? new Exception($"Non-exception object thrown: {e.ExceptionObject}"),
@@ -80,6 +79,15 @@ internal static class Program
         };
     }
 }
+
+// appsettings.json is read with the source-generated serializer (no reflection), replacing
+// Microsoft.Extensions.Configuration; comments and trailing commas are still accepted
+[JsonSourceGenerationOptions(
+    PropertyNameCaseInsensitive = true,
+    ReadCommentHandling = JsonCommentHandling.Skip,
+    AllowTrailingCommas = true)]
+[JsonSerializable(typeof(RootConfig))]
+internal partial class ConfigJsonContext : JsonSerializerContext;
 
 internal static class Logger
 {

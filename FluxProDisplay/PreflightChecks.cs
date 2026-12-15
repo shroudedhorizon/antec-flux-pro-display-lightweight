@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using LibreHardwareMonitor.PawnIo;
 
 namespace FluxProDisplay;
@@ -19,7 +19,7 @@ public static class PreflightChecks
 
         if (!isRunning) return;
 
-        MessageBox.Show("iUnity is running, please end the iUnity program and its related processes from task manager and try again.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        Dialogs.Error("iUnity is running, please end the iUnity program and its related processes from task manager and try again.", "Error");
         Environment.Exit(1);
     }
 
@@ -32,8 +32,8 @@ public static class PreflightChecks
         {
             if (PawnIo.Version < new Version(PawnIoLatestVersion))
             {
-                var result = MessageBox.Show("PawnIO driver is outdated, do you want to update it?", nameof(FluxProDisplay), MessageBoxButtons.OKCancel);
-                if (result == DialogResult.OK)
+                var result = Dialogs.OkCancel("PawnIO driver is outdated, do you want to update it?", nameof(FluxProDisplay));
+                if (result)
                 {
                     InstallPawnIoDriver();
                 }
@@ -45,8 +45,8 @@ public static class PreflightChecks
         }
         else
         {
-            var result = MessageBox.Show("PawnIO driver is not installed, do you want to install it?", nameof(FluxProDisplay), MessageBoxButtons.OKCancel);
-            if (result == DialogResult.OK)
+            var result = Dialogs.OkCancel("PawnIO driver is not installed, do you want to install it?", nameof(FluxProDisplay));
+            if (result)
             {
                 InstallPawnIoDriver();
             }
@@ -103,7 +103,7 @@ public static class PreflightChecks
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message);
+            Dialogs.Error(ex.Message);
         }
     }
 

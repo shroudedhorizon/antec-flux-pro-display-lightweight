@@ -1,217 +1,173 @@
+using System.Globalization;
 using FluxProDisplay.DTOs.AppSettings;
 using HidLibrary;
 using Microsoft.Win32.TaskScheduler;
-using Task = System.Threading.Tasks.Task;
 
 namespace FluxProDisplay;
 
-public partial class FluxProDisplayTray : Form
+public sealed class FluxProDisplayTray : IDisposable
 {
     private readonly HardwareMonitor _monitor;
-    private ToolStripLabel? _connectionStatusLabel;
-    private ToolStripLabel? _cpuTempDebugLabel;
-    private ToolStripLabel? _gpuTempDebugLabel;
-    private ToolStripMenuItem? _startupToggleMenuItem;
-    private readonly List<ToolStripMenuItem> _gpuMenuItems = [];
+    private readonly IReadOnlyList<GpuInfo> _gpus;
     private readonly UserSettings _userSettings;
     private const string ElevatedTaskName = "FluxProDisplayElevatedTask";
-    
+
     // app settings
     private readonly bool _debug;
     private readonly int _pollingInterval;
     private readonly int _vendorId;
     private readonly int _productId;
 
-    // other UI components for the tab
-    private NotifyIcon _appStatusNotifyIcon = null!;
-    private ContextMenuStrip _contextMenuStrip = null!;
+    private readonly TrayIcon _trayIcon;
+    private readonly nint _iconConnected;
+    private readonly nint _iconDisconnected;
 
-    private PeriodicTimer? _pollTimer;
     private HidDevice? _device;
     private byte[]? _payload;
 
-    private readonly Icon _iconConnected = new Icon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon_connected.ico"));
-    private readonly Icon _iconDisconnected = new Icon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon_disconnected.ico"));
-    
+    // last values shown, for the menu and tooltip
+    private bool _connected;
+    private float? _cpuTemp;
+    private float? _gpuTemp;
+
     public FluxProDisplayTray(RootConfig configuration)
     {
         // check if iUnity is running to prevent conflicts before doing anything else
         PreflightChecks.CheckForIUnity();
-        
+
         // check if PawnIO driver is installed.
         PreflightChecks.CheckForPawnIoDriver();
-        
-        InitializeComponent();
-        
+
         _monitor = new HardwareMonitor();
 
         // restore the GPU the user picked last time (falls back to the first one with a sensor)
         _userSettings = UserSettings.Load();
         _monitor.SelectGpu(_userSettings.SelectedGpuId);
+        _gpus = _monitor.GetGpus();
 
         // initialize variables from config file for easier changing
         _debug = configuration.AppInfo.Debug;
         _pollingInterval = configuration.AppSettings.PollingInterval;
         _vendorId = configuration.AppSettings.VendorIdInt;
         _productId = configuration.AppSettings.ProductIdInt;
-        
+
         MigrateStartupTaskSettings();
-        SetUpTrayIcon();
 
-        _ = WriteToDisplay().ContinueWith(
-            t => Logger.LogError(t.Exception!),
-            TaskContinuationOptions.OnlyOnFaulted);
+        _iconConnected = TrayIcon.LoadIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon_connected.ico"));
+        _iconDisconnected = TrayIcon.LoadIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon_disconnected.ico"));
+        _trayIcon = new TrayIcon(BuildTooltip(), _iconDisconnected, BuildMenu);
     }
-    
-    private void SetUpTrayIcon()
+
+    /// <summary>
+    /// writes to the display right away, then every polling interval, until Quit is chosen.
+    /// </summary>
+    public void Run()
     {
-        _appStatusNotifyIcon = new NotifyIcon(components);
-        _appStatusNotifyIcon.Visible = true;
+        Tick();
+        _trayIcon.StartTimer(_pollingInterval, Tick);
+        _trayIcon.Run();
+    }
 
-        _contextMenuStrip = new ContextMenuStrip();
+    private IReadOnlyList<MenuEntry> BuildMenu()
+    {
+        var entries = new List<MenuEntry>
+        {
+            MenuEntry.Label(AppMetadata.Name + " " + AppMetadata.Version)
+        };
 
-        var appNameLabel = new ToolStripLabel(AppMetadata.Name + " " + AppMetadata.Version);
-        appNameLabel.ForeColor = Color.Gray;
-        appNameLabel.Enabled = false;
-        _contextMenuStrip.Items.Add(appNameLabel);
-        
-        // debug item that shows current temperature in menu strip
+        // debug items that show the current temperatures
         if (_debug)
         {
-            AddDebugMenuItems();
+            entries.Add(MenuEntry.Separator);
+            entries.Add(MenuEntry.Label("Debug Mode Active"));
+            entries.Add(MenuEntry.Label("CPU Temp: " + FormatTemp(_cpuTemp)));
+            entries.Add(MenuEntry.Label("GPU Temp: " + FormatTemp(_gpuTemp) + (_monitor.UsingNvml ? " (NVML)" : "")));
         }
 
-        _contextMenuStrip.Items.Add(new ToolStripSeparator());
+        entries.Add(MenuEntry.Separator);
+        entries.Add(MenuEntry.Label(_connected ? "Connected" : "Not Connected"));
 
-        _connectionStatusLabel = new ToolStripLabel();
-        _connectionStatusLabel.ForeColor = Color.Crimson;
-        _connectionStatusLabel.Enabled = true;
-        _contextMenuStrip.Items.Add(_connectionStatusLabel);
+        AddGpuMenuItems(entries);
 
-        AddGpuMenuItems();
+        entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuEntry("Start with Windows", Checked: IsStartupTaskEnabled(), OnClick: ToggleStartupTask));
+        entries.Add(new MenuEntry("Quit", OnClick: _trayIcon.Quit));
 
-        // menu items
-        _startupToggleMenuItem = new ToolStripMenuItem();
-        _startupToggleMenuItem.Click += StartupToggleMenuItemClicked;
-
-        var quitMenuItem = new ToolStripMenuItem("Quit");
-        quitMenuItem.Click += QuitMenuItem_Click!;
-
-        // separator to separate
-        _contextMenuStrip.Items.Add(new ToolStripSeparator());
-        _contextMenuStrip.Items.Add(_startupToggleMenuItem);
-        _contextMenuStrip.Items.Add(quitMenuItem);
-
-        _appStatusNotifyIcon.ContextMenuStrip = _contextMenuStrip;
-
-        UpdateStartupMenuItemText();
-
-        _appStatusNotifyIcon.Icon = _iconDisconnected;
-    }
-
-    private void AddDebugMenuItems()
-    {
-        _contextMenuStrip.Items.Add(new ToolStripSeparator());
-        var debugModeLabel = new ToolStripLabel("Debug Mode Active");
-        debugModeLabel.ForeColor = Color.Gray;
-        debugModeLabel.Enabled = false;
-        _contextMenuStrip.Items.Add(debugModeLabel);
-            
-        _cpuTempDebugLabel = new ToolStripLabel("CPU Temp: 0°C");
-        _cpuTempDebugLabel.ForeColor = Color.Gray;
-        _cpuTempDebugLabel.Enabled = false;
-        _contextMenuStrip.Items.Add(_cpuTempDebugLabel);
-            
-        _gpuTempDebugLabel = new ToolStripLabel("GPU Temp: 0°C");
-        _gpuTempDebugLabel.ForeColor = Color.Gray;
-        _gpuTempDebugLabel.Enabled = false;
-        _contextMenuStrip.Items.Add(_gpuTempDebugLabel);
+        return entries;
     }
 
     /// <summary>
     /// adds a "GPU" section listing every detected GPU
     /// </summary>
-    private void AddGpuMenuItems()
+    private void AddGpuMenuItems(List<MenuEntry> entries)
     {
-        var gpus = _monitor.GetGpus();
-        if (gpus.Count == 0) return;
+        if (_gpus.Count == 0) return;
 
-        _contextMenuStrip.Items.Add(new ToolStripSeparator());
+        entries.Add(MenuEntry.Separator);
+        entries.Add(MenuEntry.Label("GPU"));
 
-        var gpuHeaderLabel = new ToolStripLabel("GPU");
-        gpuHeaderLabel.ForeColor = Color.Gray;
-        gpuHeaderLabel.Enabled = false;
-        _contextMenuStrip.Items.Add(gpuHeaderLabel);
-
-        foreach (var gpu in gpus)
+        // the sensor may only resolve after startup (e.g. driver still loading), so read the selection now
+        var selectedId = _monitor.SelectedGpuId;
+        foreach (var gpu in _gpus)
         {
-            var item = new ToolStripMenuItem(gpu.HasTemperatureSensor ? gpu.Name : gpu.Name + " (no temp sensor)")
-            {
-                Tag = gpu.Id,
-                Enabled = gpu.HasTemperatureSensor
-            };
-            item.Click += GpuMenuItemClicked;
-            _gpuMenuItems.Add(item);
-            _contextMenuStrip.Items.Add(item);
+            entries.Add(new MenuEntry(
+                gpu.HasTemperatureSensor ? gpu.Name : gpu.Name + " (no temp sensor)",
+                Enabled: gpu.HasTemperatureSensor,
+                Checked: gpu.Id == selectedId,
+                OnClick: () => SelectGpu(gpu.Id)));
         }
-
-        UpdateGpuMenuItemChecks();
-
-        // the sensor may only resolve after startup (e.g. driver still loading), so refresh on open
-        _contextMenuStrip.Opening += (_, _) => UpdateGpuMenuItemChecks();
     }
 
-    private void GpuMenuItemClicked(object? sender, EventArgs e)
+    private void SelectGpu(string gpuId)
     {
-        if (sender is not ToolStripMenuItem { Tag: string gpuId }) return;
-
         _monitor.SelectGpu(gpuId);
         _userSettings.SelectedGpuId = gpuId;
         _userSettings.Save();
-
-        UpdateGpuMenuItemChecks();
     }
 
-    private void UpdateGpuMenuItemChecks()
+    private string BuildTooltip()
     {
-        var selectedId = _monitor.SelectedGpuId;
-        foreach (var item in _gpuMenuItems)
-        {
-            item.Checked = (string?)item.Tag == selectedId;
-        }
+        var status = _connected ? "Connected" : "Not Connected";
+        return $"Flux Pro Display: {status}\nCPU {FormatTemp(_cpuTemp)}   GPU {FormatTemp(_gpuTemp)}";
     }
 
-    private void StartupToggleMenuItemClicked(object? sender, EventArgs e)
+    private static string FormatTemp(float? temperature) =>
+        temperature == null
+            ? "--"
+            : Math.Round(temperature.Value, 1).ToString("0.0", CultureInfo.CurrentCulture) + "°C";
+
+    private static bool IsStartupTaskEnabled()
     {
-        var exePath = Application.ExecutablePath;
+        using var ts = new TaskService();
+        return ts.FindTask(ElevatedTaskName) != null;
+    }
 
-        using (var taskService = new TaskService())
+    private void ToggleStartupTask()
+    {
+        var exePath = Environment.ProcessPath!;
+
+        using var taskService = new TaskService();
+        var existingTask = taskService.FindTask(ElevatedTaskName);
+
+        if (existingTask != null)
         {
-            var existingTask = taskService.FindTask(ElevatedTaskName);
-
-            if (existingTask != null)
-            {
-                taskService.RootFolder.DeleteTask(ElevatedTaskName);
-            }
-            else
-            {
-                var newStartupTask = taskService.NewTask();
-
-                newStartupTask.RegistrationInfo.Description = "Flux Pro Display Service Task with Admin Privileges";
-                newStartupTask.Principal.RunLevel = TaskRunLevel.Highest;
-                newStartupTask.Principal.LogonType = TaskLogonType.InteractiveToken;
-
-                newStartupTask.Triggers.Add(new LogonTrigger());
-                newStartupTask.Actions.Add(new ExecAction(exePath, null, Path.GetDirectoryName(exePath)));
-                ApplyLongRunningTaskSettings(newStartupTask.Settings);
-
-                taskService.RootFolder.RegisterTaskDefinition(ElevatedTaskName, newStartupTask);
-            }
+            taskService.RootFolder.DeleteTask(ElevatedTaskName);
+            return;
         }
 
-        UpdateStartupMenuItemText();
+        var newStartupTask = taskService.NewTask();
+
+        newStartupTask.RegistrationInfo.Description = "Flux Pro Display Service Task with Admin Privileges";
+        newStartupTask.Principal.RunLevel = TaskRunLevel.Highest;
+        newStartupTask.Principal.LogonType = TaskLogonType.InteractiveToken;
+
+        newStartupTask.Triggers.Add(new LogonTrigger());
+        newStartupTask.Actions.Add(new ExecAction(exePath, null, Path.GetDirectoryName(exePath)));
+        ApplyLongRunningTaskSettings(newStartupTask.Settings);
+
+        taskService.RootFolder.RegisterTaskDefinition(ElevatedTaskName, newStartupTask);
     }
-    
+
     // make exec time limit indefinite, as it could have been ending once every 72 hours... oops
     private static void ApplyLongRunningTaskSettings(TaskSettings settings)
     {
@@ -250,121 +206,74 @@ public partial class FluxProDisplayTray : Form
         }
     }
 
-    private void UpdateStartupMenuItemText()
+    public void Dispose()
     {
-        using var ts = new TaskService();
-        var taskEnabled = ts.FindTask(ElevatedTaskName) != null;
-        _startupToggleMenuItem!.Text = taskEnabled ? "✓ Start with Windows" : "Start with Windows";
+        _trayIcon.Dispose();
+        _device?.Dispose();
+        _monitor.Dispose();
+        Native.Win32.DestroyIcon(_iconConnected);
+        Native.Win32.DestroyIcon(_iconDisconnected);
     }
 
-    private void QuitMenuItem_Click(object sender, EventArgs e)
+    private void Tick()
     {
-        Application.Exit();
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
+        try
         {
-            _pollTimer?.Dispose();
-            _device?.Dispose();
-            _monitor.Dispose();
-            components?.Dispose();
-        }
+            // sample once per tick and reuse for the payload, menu and tooltip
+            _cpuTemp = _monitor.GetCpuTemperature();
+            _gpuTemp = _monitor.GetGpuTemperature();
 
-        base.Dispose(disposing);
-    }
-
-    /// <summary>
-    /// Hides the main window on startup.
-    /// </summary>
-    /// <param name="value"></param>
-    protected override void SetVisibleCore(bool value)
-    {
-        if (!IsHandleCreated) {
-            value = false;
-            CreateHandle();
-        }
-        base.SetVisibleCore(value);
-    }
-
-    private async Task WriteToDisplay()
-    {
-        // interval is in ms, set in appsettings.json
-        _pollTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(_pollingInterval));
-
-        do
-        {
-            try
+            // drop a stale handle (unplug, sleep/resume) so we re-enumerate
+            if (_device is { IsConnected: false })
             {
-                // sample once per tick and reuse for both payload and debug labels
-                var cpuTemp = _monitor.GetCpuTemperature();
-                var gpuTemp = _monitor.GetGpuTemperature();
+                _device.Dispose();
+                _device = null;
+            }
 
-                // drop a stale handle (unplug, sleep/resume) so we re-enumerate
-                if (_device is { IsConnected: false })
+            if (_device == null)
+            {
+                _device = HidDevices.Enumerate(_vendorId, _productId).FirstOrDefault();
+                _payload = null;
+            }
+
+            if (_device != null)
+            {
+                var reportLength = _device.Capabilities.OutputReportByteLength;
+                if (_payload == null || _payload.Length != reportLength)
                 {
+                    _payload = new byte[reportLength];
+                    // constant report header; digits and checksum are rewritten each tick
+                    _payload[0] = 0;
+                    _payload[1] = 85;
+                    _payload[2] = 170;
+                    _payload[3] = 1;
+                    _payload[4] = 1;
+                    _payload[5] = 6;
+                }
+
+                try
+                {
+                    FillPayload(_payload, _cpuTemp, _gpuTemp);
+                    _device.Write(_payload);
+                }
+                catch
+                {
+                    // write failed: drop the handle and fall through to reconnect next tick
                     _device.Dispose();
                     _device = null;
-                }
-
-                if (_device == null)
-                {
-                    _device = HidDevices.Enumerate(_vendorId, _productId).FirstOrDefault();
                     _payload = null;
                 }
-
-                if (_device != null)
-                {
-                    var reportLength = _device.Capabilities.OutputReportByteLength;
-                    if (_payload == null || _payload.Length != reportLength)
-                    {
-                        _payload = new byte[reportLength];
-                        // constant report header; digits and checksum are rewritten each tick
-                        _payload[0] = 0;
-                        _payload[1] = 85;
-                        _payload[2] = 170;
-                        _payload[3] = 1;
-                        _payload[4] = 1;
-                        _payload[5] = 6;
-                    }
-
-                    try
-                    {
-                        FillPayload(_payload, cpuTemp, gpuTemp);
-                        _device.Write(_payload);
-                        _connectionStatusLabel!.Text = "Connected";
-                        _appStatusNotifyIcon.Icon = _iconConnected;
-                        _connectionStatusLabel.ForeColor = Color.Green;
-                    }
-                    catch
-                    {
-                        // write failed: drop the handle and fall through to reconnect next tick
-                        _device.Dispose();
-                        _device = null;
-                        _payload = null;
-                    }
-                }
-
-                if (_device == null)
-                {
-                    _connectionStatusLabel!.Text = "Not Connected";
-                    _appStatusNotifyIcon.Icon = _iconDisconnected;
-                    _connectionStatusLabel.ForeColor = Color.Crimson;
-                }
-
-                if (_debug)
-                {
-                    _cpuTempDebugLabel!.Text = "CPU Temp: " + Math.Round(cpuTemp ?? 0, 1) + "°C";
-                    _gpuTempDebugLabel!.Text = "GPU Temp: " + Math.Round(gpuTemp ?? 0, 1) + "°C";
-                }
             }
-            catch (Exception ex)
-            {
-                // never let a single bad tick kill the update loop
-                Logger.LogError(ex);
-            }
-        } while (await _pollTimer.WaitForNextTickAsync());
+
+            _connected = _device != null;
+            _trayIcon?.SetIcon(_connected ? _iconConnected : _iconDisconnected);
+            _trayIcon?.SetTooltip(BuildTooltip());
+        }
+        catch (Exception ex)
+        {
+            // never let a single bad tick kill the update loop
+            Logger.LogError(ex);
+        }
     }
 
     /// <summary>
