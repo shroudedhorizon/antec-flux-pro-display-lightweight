@@ -379,12 +379,12 @@ public partial class FluxProDisplayTray : Form
         var wholeNumCpuTemp = (int)roundedCpuTemp;
         var tensPlaceCpuTemp = wholeNumCpuTemp / 10;
         var onesPlaceCpuTemp = wholeNumCpuTemp % 10;
-        var tenthsPlaceCpuTemp = (int)((roundedCpuTemp - wholeNumCpuTemp) * 10);
+        var tenthsPlaceCpuTemp = (int)Math.Round((roundedCpuTemp - wholeNumCpuTemp) * 10);
 
         var wholeNumGpuTemp = (int)roundedGpuTemp;
         var tensPlaceGpuTemp = wholeNumGpuTemp / 10;
         var onesPlaceGpuTemp = wholeNumGpuTemp % 10;
-        var tenthsPlaceGpuTemp = (int)((roundedGpuTemp - wholeNumGpuTemp) * 10);
+        var tenthsPlaceGpuTemp = (int)Math.Round((roundedGpuTemp - wholeNumGpuTemp) * 10);
 
         payload[6] = (byte)tensPlaceCpuTemp;
         payload[7] = (byte)onesPlaceCpuTemp;

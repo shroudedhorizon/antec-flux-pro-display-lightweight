@@ -1,5 +1,5 @@
 ﻿using System.Diagnostics;
-using LibreHardwareMonitor.PawnIo;
+using LibreHardwareMonitor.KernelDriver.PawnIo;
 
 namespace FluxProDisplay;
 

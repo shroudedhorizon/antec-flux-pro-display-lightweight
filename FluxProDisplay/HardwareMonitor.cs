@@ -12,6 +12,7 @@ public class HardwareMonitor : IDisposable
     private IHardware? _gpuHardware;
     private ISensor? _gpuSensor;
     private string? _preferredGpuId;
+    private readonly NvidiaThermal _nvidiaThermal = new();
 
     public HardwareMonitor()
     {
@@ -77,7 +78,13 @@ public class HardwareMonitor : IDisposable
         if (_gpuSensor == null) return null;
 
         _gpuHardware!.Update();
-        return _gpuSensor.Value;
+        var temperature = _gpuSensor.Value;
+
+        // nvidia specific: use nvapi to get the decimals place, if available, otherwise fall back to LHM values
+        if (temperature != null && _gpuSensor.Name == "GPU Core")
+            temperature = _nvidiaThermal.Refine(_gpuHardware, temperature.Value);
+
+        return temperature;
     }
 
     private void ResolveCpuSensor()
